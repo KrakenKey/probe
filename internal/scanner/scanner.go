@@ -23,6 +23,11 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 
 	dialer := &net.Dialer{Timeout: timeout}
 
+	// CurvePreferences is left unset on purpose: Go 1.26's default offers
+	// the hybrid post-quantum groups (X25519MLKEM768, SecP256r1MLKEM768,
+	// SecP384r1MLKEM1024) ahead of the classical ones, so the scan records
+	// what a current client would negotiate. Setting it would drop them
+	// unless they are listed.
 	tlsCfg := &tls.Config{
 		ServerName:         ep.SNI,
 		InsecureSkipVerify: true, // we verify trust separately
@@ -50,6 +55,12 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 		TLSVersion:  tlsVersionString(state.Version),
 		CipherSuite: tls.CipherSuiteName(state.CipherSuite),
 		OCSPStapled: len(state.OCSPResponse) > 0,
+	}
+
+	// CurveID is zero for a TLS 1.2 RSA key exchange, which has no group.
+	if state.CurveID != 0 {
+		result.Connection.KeyExchange = KeyExchangeName(state.CurveID)
+		result.Connection.PostQuantum = IsPostQuantumHybrid(state.CurveID)
 	}
 
 	if len(state.PeerCertificates) > 0 {
@@ -86,7 +97,7 @@ func extractCertInfo(leaf *x509.Certificate, state tls.ConnectionState) *Certifi
 	fingerprint := sha256.Sum256(leaf.Raw)
 	fpStr := formatFingerprint(fingerprint[:])
 
-	keyType, keySize := keyInfo(leaf)
+	keyType, keySize, keyCurve := keyInfo(leaf)
 
 	chainDepth := len(state.PeerCertificates)
 	chainComplete := isChainComplete(state.PeerCertificates)
@@ -103,6 +114,7 @@ func extractCertInfo(leaf *x509.Certificate, state tls.ConnectionState) *Certifi
 		DaysUntilExpiry:    daysUntilExpiry,
 		KeyType:            keyType,
 		KeySize:            keySize,
+		KeyCurve:           keyCurve,
 		SignatureAlgorithm: leaf.SignatureAlgorithm.String(),
 		Fingerprint:        "SHA256:" + fpStr,
 		ChainDepth:         chainDepth,
@@ -137,17 +149,52 @@ func isChainComplete(chain []*x509.Certificate) bool {
 	return last.IsCA && last.CheckSignatureFrom(last) == nil
 }
 
-func keyInfo(cert *x509.Certificate) (string, int) {
+// keyInfo returns the leaf key's type, size in bits and, for ECDSA keys,
+// the curve name ("P-256", "P-384", "P-521"). keySize alone does not tell
+// an ECDSA P-256 key from an Ed25519 key, so the curve is reported too.
+func keyInfo(cert *x509.Certificate) (keyType string, keySize int, keyCurve string) {
 	switch pub := cert.PublicKey.(type) {
 	case *rsa.PublicKey:
-		return "RSA", pub.N.BitLen()
+		return "RSA", pub.N.BitLen(), ""
 	case *ecdsa.PublicKey:
-		return "ECDSA", pub.Curve.Params().BitSize
+		params := pub.Curve.Params()
+		return "ECDSA", params.BitSize, params.Name
 	default:
 		if cert.PublicKeyAlgorithm == x509.Ed25519 {
-			return "Ed25519", 256
+			return "Ed25519", 256, ""
 		}
-		return cert.PublicKeyAlgorithm.String(), 0
+		return cert.PublicKeyAlgorithm.String(), 0, ""
+	}
+}
+
+// KeyExchangeName returns the standard name of a TLS key exchange group:
+// the IANA name for hybrid post-quantum groups (X25519MLKEM768,
+// SecP256r1MLKEM768, SecP384r1MLKEM1024), X25519, and P-256, P-384 and
+// P-521 for the NIST curves. Groups Go does not name come back as
+// "CurveID(n)".
+func KeyExchangeName(id tls.CurveID) string {
+	switch id {
+	case tls.CurveP256:
+		return "P-256"
+	case tls.CurveP384:
+		return "P-384"
+	case tls.CurveP521:
+		return "P-521"
+	default:
+		// X25519, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024
+		// already have their standard names.
+		return id.String()
+	}
+}
+
+// IsPostQuantumHybrid reports whether id is a hybrid key exchange that
+// combines a classical group with ML-KEM.
+func IsPostQuantumHybrid(id tls.CurveID) bool {
+	switch id {
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024:
+		return true
+	default:
+		return false
 	}
 }
 
