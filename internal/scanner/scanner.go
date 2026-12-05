@@ -157,7 +157,7 @@ func keyInfo(cert *x509.Certificate) (keyType string, keySize int, keyCurve stri
 	case *rsa.PublicKey:
 		return "RSA", pub.N.BitLen(), ""
 	case *ecdsa.PublicKey:
-		params := pub.Curve.Params()
+		params := pub.Params()
 		return "ECDSA", params.BitSize, params.Name
 	default:
 		if cert.PublicKeyAlgorithm == x509.Ed25519 {
