@@ -21,6 +21,13 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 
 	addr := net.JoinHostPort(ep.Host, fmt.Sprintf("%d", ep.Port))
 
+	// Dial the endpoint directly and never through HTTPS_PROXY/HTTP_PROXY,
+	// even though the reporter's API client honors them. A probe exists to
+	// observe the real endpoint's handshake: through a CONNECT proxy the
+	// result would depend on the proxy's reachability and policy, and through
+	// a TLS-inspecting proxy the probe would record the proxy's certificate
+	// instead of the endpoint's. tls.DialWithDialer has no proxy support, so
+	// keep it that way if this code changes.
 	dialer := &net.Dialer{Timeout: timeout}
 
 	tlsCfg := &tls.Config{
