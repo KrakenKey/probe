@@ -171,6 +171,24 @@ Use the `sni` field when the hostname you connect to differs from the hostname e
 | `KK_PROBE_LOG_LEVEL` | `info` | Log level |
 | `KK_PROBE_LOG_FORMAT` | `json` | Log format |
 
+### Outbound Proxy
+
+Calls to the KrakenKey API (register, config fetch and report, in `connected` and `hosted` modes) honor the standard proxy variables `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (lowercase names work too). The API URL is `https://`, so `HTTPS_PROXY` is the one that matters, and the proxy must support `CONNECT`. Credentials can go in the URL, for example `HTTPS_PROXY=http://user:pass@proxy.internal:3128`. `NO_PROXY` takes a comma-separated list of hosts, domains (`.corp.net`) and CIDR ranges (matched against IP-address hosts only). Requests to `localhost` and loopback addresses never use a proxy.
+
+TLS scans never use the proxy. The probe connects straight to each endpoint, because through a proxy it would measure the proxy instead: its reachability, and with a TLS-inspecting proxy, its certificate. Endpoints must be reachable directly from the probe's network.
+
+If the proxy inspects TLS, the probe has to trust the proxy's CA to reach the API. On Linux, add that CA to the system trust store or point `SSL_CERT_FILE` at a bundle that contains it. The scanner's `trusted` check uses the same trust store, so the bundle must also contain the public roots; a file with only the proxy CA makes every endpoint report as untrusted.
+
+To set the variables for the packaged service, run `sudo systemctl edit krakenkey-probe` and add them under `[Service]`:
+
+```ini
+[Service]
+Environment=HTTPS_PROXY=http://proxy.internal:3128
+Environment=NO_PROXY=.corp.net,10.0.0.0/8
+```
+
+With Docker, pass them with `-e HTTPS_PROXY=...` or under `environment:` in Compose.
+
 ## Docker Compose
 
 ```yaml
