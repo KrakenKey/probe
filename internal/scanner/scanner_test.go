@@ -3,14 +3,18 @@ package scanner
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"math/big"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +22,14 @@ import (
 // newTestTLSServer starts a TLS listener with a self-signed certificate and
 // returns the listener, the leaf certificate, and the port.
 func newTestTLSServer(t *testing.T, opts ...func(*x509.Certificate)) (net.Listener, *x509.Certificate, int) {
+	t.Helper()
+	return newTestTLSServerWithConfig(t, nil, opts...)
+}
+
+// newTestTLSServerWithConfig is newTestTLSServer with a hook that can change
+// the server's tls.Config (for example its CurvePreferences) before it
+// starts listening.
+func newTestTLSServerWithConfig(t *testing.T, configure func(*tls.Config), opts ...func(*x509.Certificate)) (net.Listener, *x509.Certificate, int) {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -28,14 +40,14 @@ func newTestTLSServer(t *testing.T, opts ...func(*x509.Certificate)) (net.Listen
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "test.example.com"},
-		DNSNames:     []string{"test.example.com", "www.test.example.com"},
-		NotBefore:    time.Now().Add(-1 * time.Hour),
-		NotAfter:     time.Now().Add(90 * 24 * time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IsCA:         true, // self-signed acts as its own root
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "test.example.com"},
+		DNSNames:              []string{"test.example.com", "www.test.example.com"},
+		NotBefore:             time.Now().Add(-1 * time.Hour),
+		NotAfter:              time.Now().Add(90 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true, // self-signed acts as its own root
 		BasicConstraintsValid: true,
 	}
 
@@ -58,9 +70,14 @@ func newTestTLSServer(t *testing.T, opts ...func(*x509.Certificate)) (net.Listen
 		PrivateKey:  key,
 	}
 
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+	serverCfg := &tls.Config{
 		Certificates: []tls.Certificate{tlsCert},
-	})
+	}
+	if configure != nil {
+		configure(serverCfg)
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,5 +386,173 @@ func TestFormatSerial(t *testing.T) {
 	want := "04:ab:cd"
 	if got != want {
 		t.Errorf("formatSerial = %q, want %q", got, want)
+	}
+}
+
+// scanWithServerCurves scans a local server that only accepts the given key
+// exchange groups (and, when maxVersion is set, TLS versions up to it).
+func scanWithServerCurves(t *testing.T, maxVersion uint16, curves ...tls.CurveID) *ScanResult {
+	t.Helper()
+	_, _, port := newTestTLSServerWithConfig(t, func(c *tls.Config) {
+		c.CurvePreferences = curves
+		c.MaxVersion = maxVersion
+	})
+	result := ScanEndpoint(context.Background(), EndpointResult{
+		Host: "127.0.0.1",
+		Port: port,
+		SNI:  "test.example.com",
+	}, 5*time.Second)
+	if !result.Connection.Success {
+		t.Fatalf("expected success, got error: %v", *result.Connection.Error)
+	}
+	return result
+}
+
+func TestScanEndpointKeyExchange(t *testing.T) {
+	tests := []struct {
+		name        string
+		maxVersion  uint16
+		curves      []tls.CurveID
+		want        string
+		postQuantum bool
+	}{
+		// A server that only accepts a hybrid group fails the handshake
+		// unless the probe offers it, so these also check that the probe's
+		// default TLS config offers all three hybrid groups.
+		{"X25519MLKEM768", 0, []tls.CurveID{tls.X25519MLKEM768}, "X25519MLKEM768", true},
+		{"SecP256r1MLKEM768", 0, []tls.CurveID{tls.SecP256r1MLKEM768}, "SecP256r1MLKEM768", true},
+		{"SecP384r1MLKEM1024", 0, []tls.CurveID{tls.SecP384r1MLKEM1024}, "SecP384r1MLKEM1024", true},
+		{"X25519 only", 0, []tls.CurveID{tls.X25519}, "X25519", false},
+		{"P-256 only", 0, []tls.CurveID{tls.CurveP256}, "P-256", false},
+		{"P-384 only", 0, []tls.CurveID{tls.CurveP384}, "P-384", false},
+		{"hybrid preferred over X25519", 0, []tls.CurveID{tls.X25519, tls.X25519MLKEM768}, "X25519MLKEM768", true},
+		// Hybrid groups are TLS 1.3 only.
+		{"TLS 1.2 ECDHE", tls.VersionTLS12, nil, "X25519", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := scanWithServerCurves(t, tt.maxVersion, tt.curves...)
+			if result.Connection.KeyExchange != tt.want {
+				t.Errorf("KeyExchange = %q, want %q", result.Connection.KeyExchange, tt.want)
+			}
+			if result.Connection.PostQuantum != tt.postQuantum {
+				t.Errorf("PostQuantum = %v, want %v", result.Connection.PostQuantum, tt.postQuantum)
+			}
+		})
+	}
+}
+
+func TestScanEndpointKeyExchangeJSON(t *testing.T) {
+	result := scanWithServerCurves(t, 0, tls.X25519MLKEM768)
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Connection struct {
+			KeyExchange string `json:"keyExchange"`
+			PostQuantum bool   `json:"postQuantum"`
+		} `json:"connection"`
+		Certificate struct {
+			KeyCurve string `json:"keyCurve"`
+		} `json:"certificate"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Connection.KeyExchange != "X25519MLKEM768" || !decoded.Connection.PostQuantum {
+		t.Errorf("connection = %+v, want keyExchange X25519MLKEM768 and postQuantum true", decoded.Connection)
+	}
+	if decoded.Certificate.KeyCurve != "P-256" {
+		t.Errorf("certificate.keyCurve = %q, want P-256", decoded.Certificate.KeyCurve)
+	}
+}
+
+func TestScanEndpointFailureOmitsKeyExchange(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	ln.Close()
+
+	result := ScanEndpoint(context.Background(), EndpointResult{Host: "127.0.0.1", Port: port}, time.Second)
+	if result.Connection.Success {
+		t.Fatal("expected failure")
+	}
+	data, err := json.Marshal(result.Connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "keyExchange") || strings.Contains(string(data), "postQuantum") {
+		t.Errorf("failed connection JSON should omit keyExchange and postQuantum: %s", data)
+	}
+}
+
+func TestKeyExchangeName(t *testing.T) {
+	tests := []struct {
+		id   tls.CurveID
+		want string
+		pq   bool
+	}{
+		{tls.X25519MLKEM768, "X25519MLKEM768", true},
+		{tls.SecP256r1MLKEM768, "SecP256r1MLKEM768", true},
+		{tls.SecP384r1MLKEM1024, "SecP384r1MLKEM1024", true},
+		{tls.X25519, "X25519", false},
+		{tls.CurveP256, "P-256", false},
+		{tls.CurveP384, "P-384", false},
+		{tls.CurveP521, "P-521", false},
+		{tls.CurveID(0x1234), "CurveID(4660)", false},
+	}
+	for _, tt := range tests {
+		if got := KeyExchangeName(tt.id); got != tt.want {
+			t.Errorf("KeyExchangeName(%d) = %q, want %q", tt.id, got, tt.want)
+		}
+		if got := IsPostQuantumHybrid(tt.id); got != tt.pq {
+			t.Errorf("IsPostQuantumHybrid(%d) = %v, want %v", tt.id, got, tt.pq)
+		}
+	}
+}
+
+func TestKeyInfo(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		cert      *x509.Certificate
+		wantType  string
+		wantSize  int
+		wantCurve string
+	}{
+		{"ECDSA P-256", &x509.Certificate{PublicKey: &p256.PublicKey, PublicKeyAlgorithm: x509.ECDSA}, "ECDSA", 256, "P-256"},
+		{"ECDSA P-384", &x509.Certificate{PublicKey: &p384.PublicKey, PublicKeyAlgorithm: x509.ECDSA}, "ECDSA", 384, "P-384"},
+		{"Ed25519", &x509.Certificate{PublicKey: edPub, PublicKeyAlgorithm: x509.Ed25519}, "Ed25519", 256, ""},
+		{"RSA", &x509.Certificate{PublicKey: &rsaKey.PublicKey, PublicKeyAlgorithm: x509.RSA}, "RSA", 2048, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotType, gotSize, gotCurve := keyInfo(tt.cert)
+			if gotType != tt.wantType || gotSize != tt.wantSize || gotCurve != tt.wantCurve {
+				t.Errorf("keyInfo = (%q, %d, %q), want (%q, %d, %q)",
+					gotType, gotSize, gotCurve, tt.wantType, tt.wantSize, tt.wantCurve)
+			}
+		})
 	}
 }

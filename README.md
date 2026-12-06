@@ -327,6 +327,7 @@ For each endpoint, the probe extracts:
 **Connection metadata:**
 - TLS protocol version (1.0, 1.1, 1.2, 1.3)
 - Negotiated cipher suite
+- Negotiated key exchange group (`keyExchange`) and whether it is a hybrid post-quantum group (`postQuantum`; see below)
 - TLS handshake latency (ms)
 - OCSP stapling status (whether a stapled response was present; see below)
 
@@ -335,7 +336,7 @@ For each endpoint, the probe extracts:
 - Issuer (the leaf certificate's issuer DN)
 - Serial number
 - Validity period and days until expiry
-- Key type and size (RSA/ECDSA/Ed25519)
+- Key type and size (RSA/ECDSA/Ed25519), and the curve of an ECDSA key (`keyCurve`: `P-256`, `P-384` or `P-521`)
 - Signature algorithm
 - SHA-256 fingerprint
 - Chain depth (number of certificates the server sent) and completeness (see below)
@@ -351,6 +352,21 @@ The probe reports two separate chain fields, and they answer different questions
 On Linux, which covers the Docker image and the Linux release binaries, trust is checked by Go's own `crypto/x509` verifier. It does **not** fetch a missing intermediate from the leaf's `authorityInformationAccess` (AIA) `caIssuers` URL, so an endpoint that serves only its leaf is reported as untrusted. That matches what clients without AIA fetching see, such as OpenSSL-based tools like `curl`, Go programs on Linux, and Java with default settings. Windows CryptoAPI/Schannel, macOS Security.framework and Chrome do fetch AIA, and Firefox usually accepts such a server too because it ships known intermediates in advance. So a site that loads in a desktop browser can still be reported as untrusted here. The fix is to configure the server to send its intermediate certificates.
 
 On macOS, Go hands verification to the system verifier (Security.framework), which can fetch AIA intermediates. The macOS binaries may therefore report a leaf-only endpoint as trusted where the Linux build does not.
+
+### Post-quantum key exchange
+
+`keyExchange` is the key exchange group the endpoint negotiated with the probe:
+
+| Value | Kind |
+|---|---|
+| `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` | Hybrid post-quantum: a classical group combined with ML-KEM. `postQuantum` is `true`. |
+| `X25519`, `P-256`, `P-384`, `P-521` | Classical only: the endpoint does not use post-quantum key exchange. |
+
+The probe leaves Go's default key exchange preferences in place. Built with Go 1.26, it offers `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` first and then the classical groups, so an endpoint that supports a hybrid group negotiates it. Hybrid groups exist only in TLS 1.3, so a TLS 1.2 connection always reports a classical group. Both fields are omitted when the connection failed and for a TLS 1.2 RSA key exchange, which uses no group. The KrakenKey API works out whether a group is post-quantum from `keyExchange` itself and does not read `postQuantum`.
+
+The NSA's December 2026 post-quantum advisory lists only the P-384 and P-521 curves for ECDH and ECDSA. `keyCurve` tells a P-256 leaf key apart from P-384 and P-521; `keyType` is `Ed25519` for an Ed25519 key.
+
+API versions released before these fields existed drop them when a report arrives (unknown fields are stripped, not rejected), so a newer probe can report to an older API.
 
 ### OCSP stapling and revocation
 

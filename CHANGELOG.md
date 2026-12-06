@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Scan results report the negotiated key exchange group as `connection.keyExchange` (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `X25519`, `P-256`, `P-384`, `P-521`) and `connection.postQuantum: true` when it is a hybrid post-quantum group. Both are omitted when the connection failed or used a TLS 1.2 RSA key exchange
+- Scan results report the curve of an ECDSA leaf key as `certificate.keyCurve` (`P-256`, `P-384`, `P-521`), since `keySize` 256 does not tell P-256 apart from Ed25519
+- The fields are in reports to the KrakenKey API, in `POST /scan` responses and in the `endpoint scanned` log line (`keyExchange`, `postQuantum`, and `key` such as `ECDSA P-256`). Older API versions ignore them
+- README: "Post-quantum key exchange" section
+
 ## [0.4.0] - 2026-10-15
 
 ### Added

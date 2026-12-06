@@ -453,13 +453,18 @@ func (s *Scheduler) scanAndReport(ctx context.Context, now time.Time, endpoints 
 	for _, r := range results {
 		if r.Connection.Success {
 			days := 0
+			key := ""
 			if r.Certificate != nil {
 				days = r.Certificate.DaysUntilExpiry
+				key = describeKey(r.Certificate)
 			}
 			s.logger.Info("endpoint scanned",
 				"host", r.Endpoint.Host,
 				"port", r.Endpoint.Port,
 				"tls", r.Connection.TLSVersion,
+				"keyExchange", r.Connection.KeyExchange,
+				"postQuantum", r.Connection.PostQuantum,
+				"key", key,
 				"daysUntilExpiry", days,
 			)
 		} else {
@@ -501,4 +506,17 @@ func (s *Scheduler) resolveEndpoints() []scanner.EndpointResult {
 		endpoints[i] = scanner.EndpointFromConfig(ep)
 	}
 	return endpoints
+}
+
+// describeKey formats the leaf key for logs: "RSA 2048", "ECDSA P-256",
+// "Ed25519".
+func describeKey(c *scanner.CertificateResult) string {
+	switch {
+	case c.KeyCurve != "":
+		return c.KeyType + " " + c.KeyCurve
+	case c.KeyType == "RSA" && c.KeySize > 0:
+		return "RSA " + strconv.Itoa(c.KeySize)
+	default:
+		return c.KeyType
+	}
 }
