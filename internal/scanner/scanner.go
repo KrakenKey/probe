@@ -27,7 +27,9 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 	// the hybrid post-quantum groups (X25519MLKEM768, SecP256r1MLKEM768,
 	// SecP384r1MLKEM1024) ahead of the classical ones, so the scan records
 	// what a current client would negotiate. Setting it would drop them
-	// unless they are listed.
+	// unless they are listed. go.mod sets GODEBUG tlsdemote256ecc=0 so the
+	// classical fallback stays X25519 first, as browsers order it, instead
+	// of the P-384-first order Go 1.26.12 made the default.
 	tlsCfg := &tls.Config{
 		ServerName:         ep.SNI,
 		InsecureSkipVerify: true, // we verify trust separately
