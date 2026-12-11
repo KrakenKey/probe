@@ -362,7 +362,7 @@ On macOS, Go hands verification to the system verifier (Security.framework), whi
 | `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` | Hybrid post-quantum: a classical group combined with ML-KEM. `postQuantum` is `true`. |
 | `X25519`, `P-256`, `P-384`, `P-521` | Classical only: the endpoint does not use post-quantum key exchange. |
 
-The probe leaves Go's default key exchange preferences in place. Built with Go 1.26, it offers `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` first and then the classical groups, so an endpoint that supports a hybrid group negotiates it. Hybrid groups exist only in TLS 1.3, so a TLS 1.2 connection always reports a classical group. Both fields are omitted when the connection failed and for a TLS 1.2 RSA key exchange, which uses no group. The KrakenKey API works out whether a group is post-quantum from `keyExchange` itself and does not read `postQuantum`.
+The probe leaves Go's default key exchange preferences in place. Built with Go 1.26, it offers `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` first and then the classical groups in browser order (`X25519`, `P-256`, `P-384`, `P-521`), so an endpoint that supports a hybrid group negotiates it. Hybrid groups exist only in TLS 1.3, so a TLS 1.2 connection always reports a classical group. Both fields are omitted when the connection failed and for a TLS 1.2 RSA key exchange, which uses no group. The KrakenKey API works out whether a group is post-quantum from `keyExchange` itself and does not read `postQuantum`.
 
 The NSA's December 2026 post-quantum advisory lists only the P-384 and P-521 curves for ECDH and ECDSA. `keyCurve` tells a P-256 leaf key apart from P-384 and P-521; `keyType` is `Ed25519` for an Ed25519 key.
 
