@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls to the KrakenKey API now honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The API client was built with a custom `http.Transport` that had no `Proxy` set, so connected and hosted probes ignored the proxy settings since the reporter was added and could not register or report on networks where outbound HTTPS must go through a proxy. The client now starts from a clone of Go's default transport. TLS scans still connect directly to each endpoint, by design
 - README: "Outbound Proxy" section
 
+## [0.5.0] - 2026-12-11
+
+### Security
+
+- Build with Go 1.26.12, which fixes `net/http` vulnerabilities reachable from the probe on Go 1.26.11: GO-2026-7049 (CVE-2026-97053, an HTTP/2 connection through an HTTPS proxy pooled under the target's authority), GO-2026-7051 (CVE-2026-97044, excessive CPU use in IDNA processing) and GO-2026-7052 (CVE-2026-97047, excessive CPU use when handling many HTTP/2 trailers)
+- `go.mod` sets `toolchain go1.26.12`, every `actions/setup-go` step asks for `1.26.12` instead of `1.26`, and the Dockerfile build stage uses `golang:1.26.12-alpine` instead of the floating `golang:1.26-alpine` tag, so no build can fall back to an older patch release
+- `go.mod` sets `godebug tlsdemote256ecc=0`. Go 1.26.12 put P-384 ahead of X25519 in the default curve order, which would make TLS 1.2 and classical TLS 1.3 scans report `P-384` where a browser gets `X25519`. The setting keeps the earlier order, so `keyExchange` values do not change with this release
+
+### Added
+
+- Scan results report the negotiated key exchange group as `connection.keyExchange` (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `X25519`, `P-256`, `P-384`, `P-521`) and `connection.postQuantum: true` when it is a hybrid post-quantum group. Both are omitted when the connection failed or used a TLS 1.2 RSA key exchange
+- Scan results report the curve of an ECDSA leaf key as `certificate.keyCurve` (`P-256`, `P-384`, `P-521`), since `keySize` 256 does not tell P-256 apart from Ed25519
+- The fields are in reports to the KrakenKey API, in `POST /scan` responses and in the `endpoint scanned` log line (`keyExchange`, `postQuantum`, and `key` such as `ECDSA P-256`). Older API versions ignore them
+- README: "Post-quantum key exchange" section
+
 ## [0.4.0] - 2026-10-15
 
 ### Added

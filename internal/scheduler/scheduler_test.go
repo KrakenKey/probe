@@ -12,6 +12,7 @@ import (
 
 	"github.com/krakenkey/probe/internal/config"
 	"github.com/krakenkey/probe/internal/health"
+	"github.com/krakenkey/probe/internal/scanner"
 )
 
 func TestRunCycleStandalone(t *testing.T) {
@@ -152,5 +153,21 @@ func TestSchedulerContextCancellation(t *testing.T) {
 		// Scheduler stopped cleanly
 	case <-time.After(3 * time.Second):
 		t.Fatal("scheduler did not stop after context cancellation")
+	}
+}
+
+func TestDescribeKey(t *testing.T) {
+	tests := []struct {
+		cert scanner.CertificateResult
+		want string
+	}{
+		{scanner.CertificateResult{KeyType: "ECDSA", KeySize: 256, KeyCurve: "P-256"}, "ECDSA P-256"},
+		{scanner.CertificateResult{KeyType: "RSA", KeySize: 2048}, "RSA 2048"},
+		{scanner.CertificateResult{KeyType: "Ed25519", KeySize: 256}, "Ed25519"},
+	}
+	for _, tt := range tests {
+		if got := describeKey(&tt.cert); got != tt.want {
+			t.Errorf("describeKey(%+v) = %q, want %q", tt.cert, got, tt.want)
+		}
 	}
 }
