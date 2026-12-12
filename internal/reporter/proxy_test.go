@@ -4,16 +4,17 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
-
-	"golang.org/x/net/http/httpproxy"
 )
 
 // TestNewTransportUsesProxyFromEnvironment pins the production wiring: the
@@ -37,13 +38,13 @@ func TestNewTransportUsesProxyFromEnvironment(t *testing.T) {
 
 // TestReporterSendsAPIRequestsThroughHTTPSProxy points HTTPS_PROXY at a
 // CONNECT proxy that tunnels to a fake API and checks that a Register call
-// goes through the proxy and arrives intact.
+// goes through the proxy and arrives intact, using the production transport
+// and its http.ProxyFromEnvironment unchanged.
 //
-// http.ProxyFromEnvironment reads the environment once per process, so after
-// any earlier test it no longer sees t.Setenv. The test therefore swaps in a
-// proxy function built from the environment as it is now, with the same
-// HTTPS_PROXY/NO_PROXY rules; TestNewTransportUsesProxyFromEnvironment covers
-// the production wiring.
+// http.ProxyFromEnvironment reads the environment once per process, so
+// t.Setenv can't reach it after any earlier test has made a request. The
+// test therefore runs the client half in a fresh copy of the test binary
+// (see TestProxyHelperProcess) with HTTPS_PROXY set from the start.
 func TestReporterSendsAPIRequestsThroughHTTPSProxy(t *testing.T) {
 	var (
 		mu           sync.Mutex
@@ -100,40 +101,67 @@ func TestReporterSendsAPIRequestsThroughHTTPSProxy(t *testing.T) {
 	}))
 	defer proxy.Close()
 
-	t.Setenv("HTTPS_PROXY", proxy.URL)
-	t.Setenv("https_proxy", "")
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
+	caFile := filepath.Join(t.TempDir(), "api-ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	// The .test host never resolves, so the call can only succeed through
-	// the proxy. Loopback targets would not do here: proxy selection always
-	// skips localhost and 127.0.0.1.
-	const apiHost = "api.krakenkey.test"
-	rep := New("https://"+apiHost, "kk_testkey", "0.1.0", "linux", "amd64")
-	defer rep.httpClient.CloseIdleConnections()
-
-	tr := rep.httpClient.Transport.(*http.Transport)
-	proxyFor := httpproxy.FromEnvironment().ProxyFunc()
-	tr.Proxy = func(req *http.Request) (*url.URL, error) { return proxyFor(req.URL) }
-
-	roots := x509.NewCertPool()
-	roots.AddCert(api.Certificate())
-	// httptest's certificate is issued for example.com, not the .test host.
-	tr.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "example.com"}
-
-	if err := rep.Register(context.Background(), ProbeInfo{ProbeID: "test-uuid"}); err != nil {
-		t.Fatalf("Register() through proxy: %v", err)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProxyHelperProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(),
+		"KK_PROBE_PROXY_HELPER=1",
+		"KK_PROBE_PROXY_HELPER_CA="+caFile,
+		"HTTPS_PROXY="+proxy.URL,
+		"https_proxy=",
+		"NO_PROXY=",
+		"no_proxy=",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper process: %v\n%s", err, out)
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(connectHosts) != 1 || connectHosts[0] != apiHost+":443" {
-		t.Errorf("proxy CONNECT requests = %q, want [%q]", connectHosts, apiHost+":443")
+	if len(connectHosts) != 1 || connectHosts[0] != proxyHelperAPIHost+":443" {
+		t.Errorf("proxy CONNECT requests = %q, want [%q]", connectHosts, proxyHelperAPIHost+":443")
 	}
 	if apiPath != "/probes/register" {
 		t.Errorf("API path = %q, want /probes/register", apiPath)
 	}
 	if apiAuth != "Bearer kk_testkey" {
 		t.Errorf("API Authorization = %q, want %q", apiAuth, "Bearer kk_testkey")
+	}
+}
+
+// proxyHelperAPIHost never resolves (.test is reserved), so a request to it
+// can only succeed through the proxy. Loopback targets would not do here:
+// http.ProxyFromEnvironment never proxies localhost or 127.0.0.1.
+const proxyHelperAPIHost = "api.krakenkey.test"
+
+// TestProxyHelperProcess is the client half of
+// TestReporterSendsAPIRequestsThroughHTTPSProxy. It does nothing unless that
+// test started it with KK_PROBE_PROXY_HELPER=1.
+func TestProxyHelperProcess(t *testing.T) {
+	if os.Getenv("KK_PROBE_PROXY_HELPER") != "1" {
+		t.Skip("helper process for TestReporterSendsAPIRequestsThroughHTTPSProxy")
+	}
+	caPEM, err := os.ReadFile(os.Getenv("KK_PROBE_PROXY_HELPER_CA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("no certificate in KK_PROBE_PROXY_HELPER_CA")
+	}
+
+	rep := New("https://"+proxyHelperAPIHost, "kk_testkey", "0.1.0", "linux", "amd64")
+	defer rep.httpClient.CloseIdleConnections()
+	// Only trust and name checking change: Proxy stays http.ProxyFromEnvironment.
+	// httptest's certificate is issued for example.com, not the .test host.
+	tr := rep.httpClient.Transport.(*http.Transport)
+	tr.TLSClientConfig = &tls.Config{RootCAs: roots, ServerName: "example.com"}
+
+	if err := rep.Register(context.Background(), ProbeInfo{ProbeID: "test-uuid"}); err != nil {
+		t.Fatalf("Register() through proxy: %v", err)
 	}
 }
