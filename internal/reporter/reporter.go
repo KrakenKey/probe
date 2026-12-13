@@ -23,13 +23,27 @@ func New(apiURL, apiKey, version, goos, goarch string) *Reporter {
 		apiURL: apiURL,
 		apiKey: apiKey,
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				TLSHandshakeTimeout: 10 * time.Second,
-			},
+			Timeout:   30 * time.Second,
+			Transport: newTransport(),
 		},
 		userAgent: fmt.Sprintf("krakenkey-probe/%s (%s/%s)", version, goos, goarch),
 	}
+}
+
+// newTransport returns the transport used for KrakenKey API calls. It starts
+// from a clone of http.DefaultTransport so it keeps the standard dial, idle
+// and keep-alive settings, and it sets Proxy explicitly: a hand-built
+// http.Transport has a nil Proxy and silently ignores HTTPS_PROXY, HTTP_PROXY
+// and NO_PROXY, which breaks connected and hosted probes on networks that
+// only allow outbound HTTPS through a proxy.
+//
+// Only API traffic goes through the proxy. The scanner dials endpoints
+// directly (see scanner.ScanEndpoint).
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = http.ProxyFromEnvironment
+	t.TLSHandshakeTimeout = 10 * time.Second
+	return t
 }
 
 func (r *Reporter) Register(ctx context.Context, probe ProbeInfo) error {
