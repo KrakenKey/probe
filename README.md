@@ -125,6 +125,7 @@ probe:
   interval: "60m"                        # KK_PROBE_INTERVAL (min: 1m, max: 24h)
   timeout: "10s"                         # KK_PROBE_TIMEOUT
   state_file: "/var/lib/krakenkey-probe/state.json"  # KK_PROBE_STATE_FILE
+  # allow_private_targets: true          # KK_PROBE_ALLOW_PRIVATE_TARGETS (default: false in hosted mode, true otherwise)
 
 endpoints:                               # KK_PROBE_ENDPOINTS (comma-separated host:port)
   - host: "example.com"
@@ -150,6 +151,28 @@ logging:
 
 Use the `sni` field when the hostname you connect to differs from the hostname expected by the TLS certificate. This is common with load balancers, CDNs, or internal services behind a reverse proxy. If omitted, the `host` value is used as the SNI hostname.
 
+The SNI must be a DNS hostname: ASCII letters, digits, hyphens, underscores and dots, at most 253 characters, with labels of at most 63 characters and one optional trailing dot. Internationalized names go in their `xn--` form. IP addresses are accepted too (no SNI is sent for them). The probe refuses to start when a local endpoint's `sni` is not valid, `POST /scan` answers `400`, and an endpoint from the API with an invalid SNI (or, without an SNI, an invalid host) gets a scan result with a connection error instead of a handshake.
+
+### Private Addresses
+
+A hosted probe runs on KrakenKey's network and scans endpoints that customers configure through the API, so it refuses to connect to addresses that are not public. The check runs when the probe opens the TCP connection, on the address the hostname resolved to, so a name that resolves to a public address when the endpoint is created and to a private one later (DNS rebinding) is still refused. A refused scan is reported as a connection error with the message `destination not allowed: address is not public`, which does not include the address the name resolved to.
+
+Refused ranges:
+
+- IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10` (carrier-grade NAT), `127.0.0.0/8`, `169.254.0.0/16` (link-local and cloud metadata), `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4` (multicast), `240.0.0.0/4` (reserved, includes `255.255.255.255`)
+- IPv6: everything outside `2000::/3` (including `::`, `::1`, `fc00::/7` unique local such as the AWS metadata address `fd00:ec2::254`, `fe80::/10` link-local and `ff00::/8` multicast), plus `2001::/23`, `2001:db8::/32`, `3fff::/20` and `5f00::/16`
+- IPv6 forms of IPv4 addresses are judged by the IPv4 address they carry: IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`). Local-use NAT64 (`64:ff9b:1::/48`) is refused
+
+Standalone and connected probes run on your own network, where monitoring internal hosts is a normal use, so they allow private addresses by default. Set `probe.allow_private_targets` (`KK_PROBE_ALLOW_PRIVATE_TARGETS`) to change the default for any mode:
+
+| Mode | Default | `allow_private_targets: false` | `allow_private_targets: true` |
+|---|---|---|---|
+| `standalone` | allowed | refused | allowed |
+| `connected` | allowed | refused | allowed |
+| `hosted` | refused | refused | allowed (logs a warning at startup) |
+
+The setting applies to scheduled scans and to `POST /scan`.
+
 ### Environment Variable Reference
 
 | Variable | Default | Description |
@@ -162,6 +185,7 @@ Use the `sni` field when the hostname you connect to differs from the hostname e
 | `KK_PROBE_REGION` | | Geographic region label (required for `hosted` mode) |
 | `KK_PROBE_INTERVAL` | `60m` | Scan interval (Go duration, e.g. `30m`, `1h`). In `connected` and `hosted` modes the API can set a per-endpoint interval; see [Scan Intervals](#scan-intervals) |
 | `KK_PROBE_TIMEOUT` | `10s` | Per-endpoint TLS dial timeout |
+| `KK_PROBE_ALLOW_PRIVATE_TARGETS` | `false` in `hosted` mode, `true` otherwise | Allow scans of loopback, private, link-local and other non-public addresses (`true` or `false`). See [Private Addresses](#private-addresses) |
 | `KK_PROBE_STATE_FILE` | `/var/lib/krakenkey-probe/state.json` | State file path |
 | `KK_PROBE_ENDPOINTS` | | Comma-separated `host:port` pairs. Port defaults to `443` if omitted. |
 | `KK_PROBE_HEALTH_ENABLED` | `true` | Enable health endpoint |
@@ -432,7 +456,8 @@ Returns the same TLS scan result structure as a scheduled scan: TLS version, cip
 ### Security
 
 - Disabled by default (`KK_PROBE_SCAN_API_ENABLED=false`)
-- SSRF protection is applied at the KrakenKey API layer before requests reach the probe
+- In `hosted` mode the probe refuses to connect to non-public addresses, checked on the resolved address at connect time (see [Private Addresses](#private-addresses)). This does not depend on checks in the KrakenKey API, and it covers names that resolve to a different address by the time the scan runs
+- The `sni` (or the `host`, when no `sni` is given) must be a valid DNS hostname or IP address; anything else gets `400`
 - Keep the probe off public network interfaces — expose it only on an internal bridge network
 - Use a minimum 32-character cryptographically random secret
 

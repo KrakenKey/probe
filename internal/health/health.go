@@ -12,11 +12,11 @@ import (
 )
 
 type Server struct {
-	port    int
-	server  *http.Server
-	mu      sync.RWMutex
-	status  Status
-	ready   bool
+	port   int
+	server *http.Server
+	mu     sync.RWMutex
+	status Status
+	ready  bool
 }
 
 type Status struct {
@@ -29,7 +29,10 @@ type Status struct {
 	NextScan string `json:"nextScan,omitempty"`
 }
 
-func New(port int, version, probeID, mode, region string, scanAPI config.ScanAPIConfig) *Server {
+// New builds the health server. When scanAPI is enabled it also serves
+// POST /scan; blockPrivate makes those scans refuse addresses that are not
+// public, as scheduled scans do (see config.Config.BlockPrivateTargets).
+func New(port int, version, probeID, mode, region string, scanAPI config.ScanAPIConfig, blockPrivate bool) *Server {
 	s := &Server{
 		port: port,
 		status: Status{
@@ -46,7 +49,7 @@ func New(port int, version, probeID, mode, region string, scanAPI config.ScanAPI
 	mux.HandleFunc("/readyz", s.handleReadyz)
 
 	if scanAPI.Enabled {
-		mux.Handle("/scan", http.TimeoutHandler(newScanHandler(scanAPI.Secret), 20*time.Second, `{"error":"timeout"}`))
+		mux.Handle("/scan", http.TimeoutHandler(newScanHandler(scanAPI.Secret, blockPrivate), 20*time.Second, `{"error":"timeout"}`))
 	}
 
 	s.server = &http.Server{

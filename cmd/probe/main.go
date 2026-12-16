@@ -57,7 +57,11 @@ func main() {
 		"region", cfg.Probe.Region,
 		"endpoints", len(cfg.Endpoints),
 		"interval", cfg.Probe.Interval.String(),
+		"blockPrivateTargets", cfg.BlockPrivateTargets(),
 	)
+	if cfg.Probe.Mode == "hosted" && !cfg.BlockPrivateTargets() {
+		logger.Warn("probe.allow_private_targets is true in hosted mode: endpoints can point the probe at loopback, private and metadata addresses")
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -87,7 +91,7 @@ func main() {
 	// Start health server
 	var healthSrv *health.Server
 	if cfg.Health.Enabled {
-		healthSrv = health.New(cfg.Health.Port, version, probeID, cfg.Probe.Mode, cfg.Probe.Region, cfg.ScanAPI)
+		healthSrv = health.New(cfg.Health.Port, version, probeID, cfg.Probe.Mode, cfg.Probe.Region, cfg.ScanAPI, cfg.BlockPrivateTargets())
 		go func() {
 			logger.Info("health server starting", "port", cfg.Health.Port)
 			if err := healthSrv.Start(); err != nil {

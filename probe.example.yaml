@@ -37,6 +37,11 @@ probe:
   # TLS dial timeout per endpoint. Default: 10s.
   timeout: "10s"                         # KK_PROBE_TIMEOUT
 
+  # Allow scans of loopback, private, link-local and other non-public
+  # addresses. Default: false in hosted mode, true in standalone and
+  # connected mode. See "Private Addresses" in README.md.
+  # allow_private_targets: true          # KK_PROBE_ALLOW_PRIVATE_TARGETS
+
   # Path to persist probe ID across restarts
   state_file: "/var/lib/krakenkey-probe/state.json"  # KK_PROBE_STATE_FILE
 

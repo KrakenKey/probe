@@ -7,17 +7,36 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"math"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/krakenkey/probe/internal/netguard"
 )
+
+// Options controls how endpoints are scanned.
+type Options struct {
+	// Timeout bounds the TCP connect and the TLS handshake together.
+	Timeout time.Duration
+	// BlockPrivate refuses connections to addresses that are not public
+	// (loopback, private, link-local, metadata and other special-purpose
+	// ranges; see netguard.IsPublic). The check runs on each address the
+	// dialer connects to, after DNS resolution. Hosted probes turn it on;
+	// see config.Config.BlockPrivateTargets.
+	BlockPrivate bool
+}
 
 // ScanEndpoint connects to host:port via TLS and extracts certificate and
 // connection metadata. It uses crypto/tls from the standard library.
-func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration) *ScanResult {
+func ScanEndpoint(ctx context.Context, ep EndpointResult, opts Options) *ScanResult {
 	result := &ScanResult{Endpoint: ep}
+
+	if err := netguard.ValidateSNI(ep.SNI); err != nil {
+		return failed(result, err.Error())
+	}
 
 	addr := net.JoinHostPort(ep.Host, fmt.Sprintf("%d", ep.Port))
 
@@ -26,9 +45,13 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 	// observe the real endpoint's handshake: through a CONNECT proxy the
 	// result would depend on the proxy's reachability and policy, and through
 	// a TLS-inspecting proxy the probe would record the proxy's certificate
-	// instead of the endpoint's. tls.DialWithDialer has no proxy support, so
-	// keep it that way if this code changes.
-	dialer := &net.Dialer{Timeout: timeout}
+	// instead of the endpoint's. tls.Dialer has no proxy support, so keep it
+	// that way if this code changes. A proxy would also bypass the
+	// BlockPrivate check, which needs to see the address actually dialed.
+	netDialer := &net.Dialer{Timeout: opts.Timeout}
+	if opts.BlockPrivate {
+		netDialer.Control = netguard.Control
+	}
 
 	// CurvePreferences is left unset on purpose: Go 1.26's default offers
 	// the hybrid post-quantum groups (X25519MLKEM768, SecP256r1MLKEM768,
@@ -41,20 +64,26 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 		ServerName:         ep.SNI,
 		InsecureSkipVerify: true, // we verify trust separately
 	}
+	dialer := &tls.Dialer{NetDialer: netDialer, Config: tlsCfg}
 
 	start := time.Now()
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	latency := time.Since(start)
 
 	if err != nil {
-		errStr := err.Error()
-		result.Connection = ConnectionResult{
-			Success: false,
-			Error:   &errStr,
+		// The *net.OpError around the guard's error names the resolved
+		// address; report the guard's text alone so the result does not
+		// show what the name resolved to.
+		if errors.Is(err, netguard.ErrDestinationNotAllowed) {
+			return failed(result, netguard.ErrDestinationNotAllowed.Error())
 		}
-		return result
+		if opts.BlockPrivate {
+			return failed(result, withoutResolver(err).Error())
+		}
+		return failed(result, err.Error())
 	}
-	defer conn.Close()
+	defer rawConn.Close()
+	conn := rawConn.(*tls.Conn)
 
 	state := conn.ConnectionState()
 
@@ -80,14 +109,43 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, timeout time.Duration)
 	return result
 }
 
+// withoutResolver drops the DNS server address from a lookup error, which
+// Go's resolver includes ("lookup example.invalid on 10.0.0.2:53: no such
+// host"). A guarded (hosted) probe reports its errors to customers, and the
+// resolver address would tell them about the probe's internal network.
+func withoutResolver(err error) error {
+	var dnsErr *net.DNSError
+	if !errors.As(err, &dnsErr) || dnsErr.Server == "" {
+		return err
+	}
+	redacted := *dnsErr
+	redacted.Server = ""
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		op := *opErr
+		op.Err = &redacted
+		return &op
+	}
+	return &redacted
+}
+
+// failed records a connection failure on result and returns it.
+func failed(result *ScanResult, msg string) *ScanResult {
+	result.Connection = ConnectionResult{
+		Success: false,
+		Error:   &msg,
+	}
+	return result
+}
+
 // ScanAll scans all endpoints concurrently and returns results in order.
-func ScanAll(ctx context.Context, endpoints []EndpointResult, timeout time.Duration) []ScanResult {
+func ScanAll(ctx context.Context, endpoints []EndpointResult, opts Options) []ScanResult {
 	results := make([]ScanResult, len(endpoints))
 	done := make(chan int, len(endpoints))
 
 	for i, ep := range endpoints {
 		go func(idx int, endpoint EndpointResult) {
-			r := ScanEndpoint(ctx, endpoint, timeout)
+			r := ScanEndpoint(ctx, endpoint, opts)
 			results[idx] = *r
 			done <- idx
 		}(i, ep)

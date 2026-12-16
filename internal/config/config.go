@@ -8,15 +8,17 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/krakenkey/probe/internal/netguard"
 )
 
 type Config struct {
-	API       APIConfig       `yaml:"api"`
-	Probe     ProbeConfig     `yaml:"probe"`
-	Endpoints []Endpoint      `yaml:"endpoints"`
-	Health    HealthConfig    `yaml:"health"`
-	ScanAPI   ScanAPIConfig   `yaml:"scan_api"`
-	Logging   LoggingConfig   `yaml:"logging"`
+	API       APIConfig     `yaml:"api"`
+	Probe     ProbeConfig   `yaml:"probe"`
+	Endpoints []Endpoint    `yaml:"endpoints"`
+	Health    HealthConfig  `yaml:"health"`
+	ScanAPI   ScanAPIConfig `yaml:"scan_api"`
+	Logging   LoggingConfig `yaml:"logging"`
 }
 
 type APIConfig struct {
@@ -25,15 +27,20 @@ type APIConfig struct {
 }
 
 type ProbeConfig struct {
-	ID        string        `yaml:"id"`
-	Name      string        `yaml:"name"`
-	Mode      string        `yaml:"mode"`
-	Region    string        `yaml:"region"`
-	Interval  time.Duration `yaml:"-"`
-	RawInterval string      `yaml:"interval"`
-	Timeout   time.Duration `yaml:"-"`
-	RawTimeout  string      `yaml:"timeout"`
-	StateFile string        `yaml:"state_file"`
+	ID          string        `yaml:"id"`
+	Name        string        `yaml:"name"`
+	Mode        string        `yaml:"mode"`
+	Region      string        `yaml:"region"`
+	Interval    time.Duration `yaml:"-"`
+	RawInterval string        `yaml:"interval"`
+	Timeout     time.Duration `yaml:"-"`
+	RawTimeout  string        `yaml:"timeout"`
+	StateFile   string        `yaml:"state_file"`
+	// AllowPrivateTargets lets the probe scan loopback, private,
+	// link-local and other non-public addresses. Unset means the mode's
+	// default: allowed in standalone and connected mode, refused in hosted
+	// mode. Use BlockPrivateTargets to read the effective setting.
+	AllowPrivateTargets *bool `yaml:"allow_private_targets"`
 }
 
 type Endpoint struct {
@@ -70,7 +77,9 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
-	applyEnvOverrides(cfg)
+	if err := applyEnvOverrides(cfg); err != nil {
+		return nil, err
+	}
 
 	if err := parseDurations(cfg); err != nil {
 		return nil, err
@@ -105,7 +114,7 @@ func defaults() *Config {
 	}
 }
 
-func applyEnvOverrides(cfg *Config) {
+func applyEnvOverrides(cfg *Config) error {
 	if v := os.Getenv("KK_PROBE_API_URL"); v != "" {
 		cfg.API.URL = v
 	}
@@ -133,6 +142,13 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("KK_PROBE_STATE_FILE"); v != "" {
 		cfg.Probe.StateFile = v
 	}
+	if v := os.Getenv("KK_PROBE_ALLOW_PRIVATE_TARGETS"); v != "" {
+		allow, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("KK_PROBE_ALLOW_PRIVATE_TARGETS must be true or false, got %q", v)
+		}
+		cfg.Probe.AllowPrivateTargets = &allow
+	}
 	if v := os.Getenv("KK_PROBE_ENDPOINTS"); v != "" {
 		cfg.Endpoints = parseEndpointsEnv(v)
 	}
@@ -156,6 +172,20 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("KK_PROBE_LOG_FORMAT"); v != "" {
 		cfg.Logging.Format = v
 	}
+	return nil
+}
+
+// BlockPrivateTargets reports whether scans must refuse addresses that are
+// not public. A hosted probe runs on KrakenKey's network and scans
+// endpoints any customer configures, so it refuses them unless
+// probe.allow_private_targets is set to true. Standalone and connected
+// probes are run by the customer, who may want to monitor internal hosts,
+// so they allow them unless probe.allow_private_targets is set to false.
+func (c *Config) BlockPrivateTargets() bool {
+	if c.Probe.AllowPrivateTargets != nil {
+		return !*c.Probe.AllowPrivateTargets
+	}
+	return c.Probe.Mode == "hosted"
 }
 
 func parseEndpointsEnv(val string) []Endpoint {
@@ -242,6 +272,9 @@ func validate(cfg *Config) error {
 		}
 		if ep.Port < 1 || ep.Port > 65535 {
 			return fmt.Errorf("endpoint[%d].port must be 1-65535, got %d", i, ep.Port)
+		}
+		if err := netguard.ValidateSNI(ep.SNI); err != nil {
+			return fmt.Errorf("endpoint[%d].sni: %w", i, err)
 		}
 	}
 
