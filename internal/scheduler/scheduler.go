@@ -448,7 +448,10 @@ func (s *Scheduler) runCycle(ctx context.Context) {
 }
 
 func (s *Scheduler) scanAndReport(ctx context.Context, now time.Time, endpoints []scanner.EndpointResult) {
-	results := scanner.ScanAll(ctx, endpoints, s.cfg.Probe.Timeout)
+	results := scanner.ScanAll(ctx, endpoints, scanner.Options{
+		Timeout:      s.cfg.Probe.Timeout,
+		BlockPrivate: s.cfg.BlockPrivateTargets(),
+	})
 
 	for _, r := range results {
 		if r.Connection.Success {

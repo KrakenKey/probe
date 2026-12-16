@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/krakenkey/probe/internal/netguard"
 	"github.com/krakenkey/probe/internal/scanner"
 )
 
@@ -17,11 +18,12 @@ type scanRequest struct {
 }
 
 type scanHandler struct {
-	secret []byte
+	secret       []byte
+	blockPrivate bool
 }
 
-func newScanHandler(secret string) *scanHandler {
-	return &scanHandler{secret: []byte(secret)}
+func newScanHandler(secret string, blockPrivate bool) *scanHandler {
+	return &scanHandler{secret: []byte(secret), blockPrivate: blockPrivate}
 }
 
 func (h *scanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -51,13 +53,17 @@ func (h *scanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
-
 	sni := req.SNI
 	if sni == "" {
 		sni = req.Host
 	}
+	if err := netguard.ValidateSNI(sni); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sni must be a valid DNS hostname"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
 
 	ep := scanner.EndpointResult{
 		Host: req.Host,
@@ -65,7 +71,10 @@ func (h *scanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		SNI:  sni,
 	}
 
-	result := scanner.ScanEndpoint(ctx, ep, 10*time.Second)
+	result := scanner.ScanEndpoint(ctx, ep, scanner.Options{
+		Timeout:      10 * time.Second,
+		BlockPrivate: h.blockPrivate,
+	})
 
 	writeJSON(w, http.StatusOK, result)
 }

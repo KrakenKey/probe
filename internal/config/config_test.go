@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -510,5 +512,106 @@ func TestParseEndpointsEnv(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBlockPrivateTargetsDefaultsByMode(t *testing.T) {
+	yes, no := true, false
+	tests := []struct {
+		mode  string
+		allow *bool
+		want  bool
+	}{
+		{"standalone", nil, false},
+		{"connected", nil, false},
+		{"hosted", nil, true},
+		{"hosted", &yes, false},
+		{"hosted", &no, true},
+		{"standalone", &no, true},
+		{"connected", &no, true},
+		{"connected", &yes, false},
+	}
+	for _, tt := range tests {
+		cfg := &Config{Probe: ProbeConfig{Mode: tt.mode, AllowPrivateTargets: tt.allow}}
+		if got := cfg.BlockPrivateTargets(); got != tt.want {
+			allow := "unset"
+			if tt.allow != nil {
+				allow = strconv.FormatBool(*tt.allow)
+			}
+			t.Errorf("mode %s, allow_private_targets %s: BlockPrivateTargets() = %v, want %v", tt.mode, allow, got, tt.want)
+		}
+	}
+}
+
+func TestAllowPrivateTargetsFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "probe.yaml")
+
+	yaml := `
+api:
+  key: "service_key_123"
+probe:
+  mode: "hosted"
+  id: "some-uuid"
+  region: "us-east-1"
+  allow_private_targets: true
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.BlockPrivateTargets() {
+		t.Error("BlockPrivateTargets() = true, want false with allow_private_targets: true")
+	}
+}
+
+func TestAllowPrivateTargetsFromEnv(t *testing.T) {
+	t.Setenv("KK_PROBE_ENDPOINTS", "example.com:443")
+	t.Setenv("KK_PROBE_ALLOW_PRIVATE_TARGETS", "false")
+
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if !cfg.BlockPrivateTargets() {
+		t.Error("BlockPrivateTargets() = false, want true with KK_PROBE_ALLOW_PRIVATE_TARGETS=false")
+	}
+}
+
+func TestAllowPrivateTargetsInvalidEnv(t *testing.T) {
+	t.Setenv("KK_PROBE_ENDPOINTS", "example.com:443")
+	t.Setenv("KK_PROBE_ALLOW_PRIVATE_TARGETS", "maybe")
+
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected error for invalid KK_PROBE_ALLOW_PRIVATE_TARGETS")
+	}
+}
+
+func TestValidationBadSNI(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "probe.yaml")
+
+	yaml := `
+probe:
+  interval: "60m"
+endpoints:
+  - host: "example.com"
+    port: 443
+    sni: "example.com\r\nX-Injected: 1"
+`
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Load(cfgPath)
+	if err == nil {
+		t.Fatal("expected error for SNI with CR/LF")
+	}
+	if !strings.Contains(err.Error(), "endpoint[0].sni") {
+		t.Errorf("error = %q, want it to name endpoint[0].sni", err)
 	}
 }
