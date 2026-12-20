@@ -11,12 +11,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/krakenkey/probe/internal/netguard"
 )
 
 // newTestTLSServer starts a TLS listener with a self-signed certificate and
@@ -113,7 +116,7 @@ func TestScanEndpointSuccess(t *testing.T) {
 		SNI:  "test.example.com",
 	}
 
-	result := ScanEndpoint(context.Background(), ep, 5*time.Second)
+	result := ScanEndpoint(context.Background(), ep, Options{Timeout: 5 * time.Second})
 
 	if !result.Connection.Success {
 		t.Fatalf("expected success, got error: %v", result.Connection.Error)
@@ -185,7 +188,7 @@ func TestScanEndpointExpiredCert(t *testing.T) {
 		SNI:  "test.example.com",
 	}
 
-	result := ScanEndpoint(context.Background(), ep, 5*time.Second)
+	result := ScanEndpoint(context.Background(), ep, Options{Timeout: 5 * time.Second})
 
 	// Should still connect (InsecureSkipVerify=true)
 	if !result.Connection.Success {
@@ -214,7 +217,7 @@ func TestScanEndpointConnectionRefused(t *testing.T) {
 		SNI:  "test.example.com",
 	}
 
-	result := ScanEndpoint(context.Background(), ep, 2*time.Second)
+	result := ScanEndpoint(context.Background(), ep, Options{Timeout: 2 * time.Second})
 
 	if result.Connection.Success {
 		t.Fatal("expected connection failure")
@@ -260,7 +263,7 @@ func TestScanEndpointTimeout(t *testing.T) {
 	}
 
 	start := time.Now()
-	result := ScanEndpoint(context.Background(), ep, 1*time.Second)
+	result := ScanEndpoint(context.Background(), ep, Options{Timeout: 1 * time.Second})
 	elapsed := time.Since(start)
 
 	if result.Connection.Success {
@@ -283,7 +286,7 @@ func TestScanEndpointTLSVersion(t *testing.T) {
 		SNI:  "test.example.com",
 	}
 
-	result := ScanEndpoint(context.Background(), ep, 5*time.Second)
+	result := ScanEndpoint(context.Background(), ep, Options{Timeout: 5 * time.Second})
 
 	if !result.Connection.Success {
 		t.Fatalf("expected success, got error: %v", result.Connection.Error)
@@ -315,6 +318,118 @@ func TestScanEndpointSNIDefault(t *testing.T) {
 	_ = ep
 }
 
+func TestScanEndpointBlockPrivateRefusesLoopback(t *testing.T) {
+	_, _, port := newTestTLSServer(t)
+	ep := EndpointResult{Host: "127.0.0.1", Port: port, SNI: "test.example.com"}
+
+	open := ScanEndpoint(context.Background(), ep, Options{Timeout: 5 * time.Second})
+	if !open.Connection.Success {
+		t.Fatalf("unguarded scan: expected success, got error: %v", *open.Connection.Error)
+	}
+
+	guarded := ScanEndpoint(context.Background(), ep, Options{Timeout: 5 * time.Second, BlockPrivate: true})
+	if guarded.Connection.Success {
+		t.Fatal("guarded scan of 127.0.0.1: expected failure, got success")
+	}
+	if guarded.Certificate != nil {
+		t.Error("guarded scan of 127.0.0.1: expected no certificate details")
+	}
+	if guarded.Connection.Error == nil {
+		t.Fatal("guarded scan of 127.0.0.1: expected an error")
+	}
+	if got, want := *guarded.Connection.Error, netguard.ErrDestinationNotAllowed.Error(); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
+
+func TestScanEndpointBlockPrivateRefusesNameResolvingToLoopback(t *testing.T) {
+	_, _, port := newTestTLSServer(t)
+
+	// "localhost" resolves to 127.0.0.1 and/or ::1. The guard runs on the
+	// resolved address, so the name alone does not get past it.
+	result := ScanEndpoint(context.Background(), EndpointResult{
+		Host: "localhost",
+		Port: port,
+		SNI:  "test.example.com",
+	}, Options{Timeout: 5 * time.Second, BlockPrivate: true})
+
+	if result.Connection.Success {
+		t.Fatal("expected failure, got success")
+	}
+	errStr := *result.Connection.Error
+	if errStr != netguard.ErrDestinationNotAllowed.Error() {
+		t.Errorf("error = %q, want %q", errStr, netguard.ErrDestinationNotAllowed.Error())
+	}
+	for _, leak := range []string{"127.0.0.1", "::1", strconv.Itoa(port)} {
+		if strings.Contains(errStr, leak) {
+			t.Errorf("error %q reveals the resolved address (%s)", errStr, leak)
+		}
+	}
+}
+
+func TestScanEndpointBlockPrivateClosedPortDoesNotRevealState(t *testing.T) {
+	// With the guard on, a closed private port gives the same error as an
+	// open one, so port state cannot be read from results.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	ln.Close()
+
+	result := ScanEndpoint(context.Background(), EndpointResult{Host: "127.0.0.1", Port: port},
+		Options{Timeout: time.Second, BlockPrivate: true})
+	if result.Connection.Success {
+		t.Fatal("expected failure")
+	}
+	if got, want := *result.Connection.Error, netguard.ErrDestinationNotAllowed.Error(); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
+
+func TestWithoutResolver(t *testing.T) {
+	dnsErr := &net.DNSError{Err: "no such host", Name: "nope.invalid", Server: "10.0.0.2:53", IsNotFound: true}
+	err := &net.OpError{Op: "dial", Net: "tcp", Err: dnsErr}
+	if !strings.Contains(err.Error(), "10.0.0.2") {
+		t.Fatalf("test setup: %q should name the resolver", err)
+	}
+
+	got := withoutResolver(err)
+	if want := "dial tcp: lookup nope.invalid: no such host"; got.Error() != want {
+		t.Errorf("withoutResolver() = %q, want %q", got, want)
+	}
+	if dnsErr.Server != "10.0.0.2:53" {
+		t.Error("withoutResolver changed the original error")
+	}
+
+	other := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	if got := withoutResolver(other); got != other {
+		t.Errorf("withoutResolver() of a non-DNS error = %v, want it unchanged", got)
+	}
+}
+
+func TestScanEndpointInvalidSNI(t *testing.T) {
+	_, _, port := newTestTLSServer(t)
+
+	for _, sni := range []string{"test.example.com\r\nX-Injected: 1", "bad\x00name.example.com", strings.Repeat("a", 254)} {
+		for _, block := range []bool{false, true} {
+			result := ScanEndpoint(context.Background(), EndpointResult{
+				Host: "127.0.0.1",
+				Port: port,
+				SNI:  sni,
+			}, Options{Timeout: 5 * time.Second, BlockPrivate: block})
+
+			if result.Connection.Success {
+				t.Fatalf("SNI %q (BlockPrivate=%v): expected failure, got success", sni, block)
+			}
+			if got, want := *result.Connection.Error, netguard.ErrInvalidSNI.Error(); got != want {
+				t.Errorf("SNI %q (BlockPrivate=%v): error = %q, want %q", sni, block, got, want)
+			}
+		}
+	}
+}
+
 func TestScanAllConcurrent(t *testing.T) {
 	_, _, port1 := newTestTLSServer(t)
 	_, _, port2 := newTestTLSServer(t)
@@ -325,7 +440,7 @@ func TestScanAllConcurrent(t *testing.T) {
 		{Host: "127.0.0.1", Port: 19998, SNI: "unreachable.example.com"}, // will fail
 	}
 
-	results := ScanAll(context.Background(), endpoints, 2*time.Second)
+	results := ScanAll(context.Background(), endpoints, Options{Timeout: 2 * time.Second})
 
 	if len(results) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(results))
@@ -401,7 +516,7 @@ func scanWithServerCurves(t *testing.T, maxVersion uint16, curves ...tls.CurveID
 		Host: "127.0.0.1",
 		Port: port,
 		SNI:  "test.example.com",
-	}, 5*time.Second)
+	}, Options{Timeout: 5 * time.Second})
 	if !result.Connection.Success {
 		t.Fatalf("expected success, got error: %v", *result.Connection.Error)
 	}
@@ -478,7 +593,7 @@ func TestScanEndpointFailureOmitsKeyExchange(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 	ln.Close()
 
-	result := ScanEndpoint(context.Background(), EndpointResult{Host: "127.0.0.1", Port: port}, time.Second)
+	result := ScanEndpoint(context.Background(), EndpointResult{Host: "127.0.0.1", Port: port}, Options{Timeout: time.Second})
 	if result.Connection.Success {
 		t.Fatal("expected failure")
 	}

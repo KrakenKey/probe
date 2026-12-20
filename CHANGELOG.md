@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Hosted probes no longer connect to loopback, private, link-local, carrier-grade NAT, multicast, reserved, documentation or other non-public addresses, including cloud metadata addresses such as `169.254.169.254` and `fd00:ec2::254`. Endpoints come from customers and a hosted probe resolved and dialed whatever they named, so an endpoint could read port state, resolved addresses and certificate details from KrakenKey's internal network through scan results. The check runs in the dialer on the resolved address of every connection attempt, so DNS rebinding does not get around it, and IPv4-mapped, NAT64 and 6to4 forms of a refused IPv4 address are refused too. It covers scheduled scans and `POST /scan`
+- A refused scan reports `destination not allowed: address is not public` as its connection error, without the address the name resolved to. With the check on, DNS lookup errors no longer name the probe's DNS server (`lookup example.invalid: no such host` instead of `lookup example.invalid on 10.0.0.2:53: no such host`)
+- The SNI is checked before it goes into the TLS ClientHello in every mode: it must be a DNS hostname (ASCII letters, digits, hyphens, underscores and dots, at most 253 characters, labels of at most 63) or an IP address. Before, the SNI from the API, the local config or `POST /scan` was sent as given, control characters included. A local endpoint with an invalid `sni` now stops the probe from starting, `POST /scan` answers `400`, and an endpoint from the API with an invalid SNI (or an invalid host when it has no SNI) gets a scan result with a connection error
+
+### Added
+
+- `probe.allow_private_targets` (`KK_PROBE_ALLOW_PRIVATE_TARGETS`) sets whether scans may reach non-public addresses. Default: `false` in `hosted` mode, `true` in `standalone` and `connected` mode, so self-run probes keep monitoring internal hosts as before. A hosted probe with the setting `true` logs a warning at startup
+- The startup log line includes `blockPrivateTargets`
+- README: "Private Addresses" section
+
+### Changed
+
+- Scans now stop when the probe shuts down instead of running until their timeout, since the TLS dial uses the scan's context
+
 ### Fixed
 
 - Calls to the KrakenKey API now honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The API client was built with a custom `http.Transport` that had no `Proxy` set, so connected and hosted probes ignored the proxy settings since the reporter was added and could not register or report on networks where outbound HTTPS must go through a proxy. The client now starts from a clone of Go's default transport. TLS scans still connect directly to each endpoint, by design

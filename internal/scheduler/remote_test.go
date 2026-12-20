@@ -18,6 +18,7 @@ import (
 
 	"github.com/krakenkey/probe/internal/config"
 	"github.com/krakenkey/probe/internal/health"
+	"github.com/krakenkey/probe/internal/netguard"
 	"github.com/krakenkey/probe/internal/reporter"
 )
 
@@ -31,6 +32,9 @@ type fakeAPI struct {
 	endpoints []map[string]any
 	failing   bool
 	reports   [][]string
+	// errors holds, per report, the connection error of each result
+	// ("" for a successful scan), in report order.
+	errors [][]string
 
 	configHits atomic.Int32
 	otherHits  atomic.Int32
@@ -60,18 +64,27 @@ func newFakeAPI(t *testing.T, probeID string) *fakeAPI {
 						Host string `json:"host"`
 						Port int    `json:"port"`
 					} `json:"endpoint"`
+					Connection struct {
+						Error *string `json:"error"`
+					} `json:"connection"`
 				} `json:"results"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
 				t.Errorf("decoding report: %v", err)
 			}
-			var got []string
+			var got, errs []string
 			for _, res := range report.Results {
 				got = append(got, res.Endpoint.Host+":"+strconv.Itoa(res.Endpoint.Port))
+				e := ""
+				if res.Connection.Error != nil {
+					e = *res.Connection.Error
+				}
+				errs = append(errs, e)
 			}
 			slices.Sort(got)
 			f.mu.Lock()
 			f.reports = append(f.reports, got)
+			f.errors = append(f.errors, errs)
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -104,6 +117,15 @@ func (f *fakeAPI) lastReport() []string {
 	return f.reports[len(f.reports)-1]
 }
 
+func (f *fakeAPI) lastErrors() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.errors) == 0 {
+		return nil
+	}
+	return f.errors[len(f.errors)-1]
+}
+
 func (f *fakeAPI) reportCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -111,7 +133,9 @@ func (f *fakeAPI) reportCount() int {
 }
 
 // ep builds a config endpoint on 127.0.0.1. The ports are closed, so scans
-// fail fast with "connection refused", which is enough to produce a report.
+// fail fast, which is enough to produce a report: with "connection refused"
+// in connected mode, and in hosted mode because the private-address guard
+// refuses 127.0.0.1 before connecting.
 func ep(port int, interval string) map[string]any {
 	m := map[string]any{"host": "127.0.0.1", "port": port, "userId": "user1"}
 	if interval != "" {
@@ -434,7 +458,7 @@ func TestRunHostedScansOnStartAndSetsReady(t *testing.T) {
 	api := newFakeAPI(t, "hosted-id")
 	api.setEndpoints(ep(19992, "5m"))
 	s := newRemoteScheduler(t, "hosted", time.Hour, api, "hosted-id")
-	s.health = health.New(0, "0.1.0", "hosted-id", "hosted", "us-east-1", config.ScanAPIConfig{})
+	s.health = health.New(0, "0.1.0", "hosted-id", "hosted", "us-east-1", config.ScanAPIConfig{}, false)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -707,3 +731,49 @@ func TestScanNowOrAcrossDuplicates(t *testing.T) {
 		t.Errorf("due = %v, want %v", got, want)
 	}
 }
+
+// TestHostedModeRefusesPrivateTargets checks that the scheduler turns the
+// private-address guard on in hosted mode, leaves it off in connected mode,
+// and that the error reported to the API does not reveal the address.
+func TestHostedModeRefusesPrivateTargets(t *testing.T) {
+	tests := []struct {
+		mode    string
+		allow   *bool
+		guarded bool
+	}{
+		{"hosted", nil, true},
+		{"connected", nil, false},
+		{"hosted", ptr(true), false},
+		{"connected", ptr(false), true},
+	}
+	for _, tt := range tests {
+		name := tt.mode
+		if tt.allow != nil {
+			name += "/allow_private_targets=" + strconv.FormatBool(*tt.allow)
+		}
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(t, "p")
+			api.setEndpoints(ep(19960, "60m"))
+			s := newRemoteScheduler(t, tt.mode, time.Hour, api, "p")
+			s.cfg.Probe.AllowPrivateTargets = tt.allow
+
+			now := time.Now()
+			s.refreshConfig(context.Background(), now)
+			s.runDue(context.Background(), now)
+
+			errs := api.lastErrors()
+			if len(errs) != 1 {
+				t.Fatalf("reported errors = %q, want 1", errs)
+			}
+			refused := errs[0] == netguard.ErrDestinationNotAllowed.Error()
+			if refused != tt.guarded {
+				t.Errorf("reported error = %q, guarded = %v", errs[0], tt.guarded)
+			}
+			if tt.guarded && strings.Contains(errs[0], "127.0.0.1") {
+				t.Errorf("reported error %q reveals the address", errs[0])
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
