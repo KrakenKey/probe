@@ -4,16 +4,30 @@ on:
   push:
     tags:
       - "v*"
+  # Started by cut-release.yaml on the tag it creates. Can also be run by
+  # hand with a tag selected, if a release has to be started again.
+  workflow_dispatch:
 
 permissions:
   contents: write
   packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
     steps:
+      # A run on a branch would have no version.
+      - name: Check that this is a version tag
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          echo "::error::Release runs on a version tag. To release main, use the Cut release workflow."
+          exit 1
+
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0

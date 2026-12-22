@@ -1,0 +1,97 @@
+# Cuts a release from the Actions tab, so nobody has to push a tag from a
+# terminal: Actions > Cut release > Run workflow, on main, with the version.
+#
+# It checks the request, tags the commit and starts release.yaml on the new
+# tag. A tag pushed with GITHUB_TOKEN does not trigger other workflows, so
+# release.yaml has to be started explicitly. Running it on the tag, rather
+# than building here on main, keeps the image tags, package version and
+# downstream dispatch the same as for a tag pushed by hand.
+name: Cut release
+run-name: Cut release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (vX.Y.Z). CHANGELOG.md must have a section for it
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    name: Check, tag and start the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write    # push the tag
+      actions: write     # read the CI result and start release.yaml
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the branch and version
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Releases are cut from main. Run this workflow on main."
+            exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The version must look like v1.2.3."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+
+      - name: Check that the tag is new
+        run: |
+          existing=$(git ls-remote origin "refs/tags/$VERSION")
+          if [[ -n "$existing" ]]; then
+            echo "::error::Tag $VERSION already exists. If its release never ran, start the Release workflow with that tag selected."
+            exit 1
+          fi
+
+      - name: Check the changelog
+        run: |
+          if ! awk -v heading="## [${VERSION#v}]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md on main has no section for $VERSION."
+            exit 1
+          fi
+
+      - name: Check that CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
+            --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"')
+          if [[ "$result" != "completed success" ]]; then
+            echo "::error::ci.yaml has not passed on $GITHUB_SHA (status and conclusion: $result)."
+            exit 1
+          fi
+
+      - name: Tag the commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$VERSION" -m "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
+
+      # The new tag can take a moment to be visible to the API.
+      - name: Start the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in 1 2 3; do
+            if gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref "$VERSION"; then
+              echo "Tagged $GITHUB_SHA as $VERSION and started [release.yaml]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yaml)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::$VERSION is tagged but its release did not start. Start the Release workflow with that tag selected."
+          exit 1
