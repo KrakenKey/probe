@@ -47,7 +47,8 @@ jobs:
         uses: docker/setup-qemu-action@v4
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          # Not latest: a new major can drop config this repository uses.
+          version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
