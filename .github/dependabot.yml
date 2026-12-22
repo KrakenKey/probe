@@ -1,0 +1,50 @@
+# Dependabot version updates. Options:
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#
+# The Go version is not covered: it is pinned in go.mod, the workflows and the
+# Dockerfile, and those have to change together. The weekly govulncheck
+# workflow fails when it needs a bump.
+# There is no docker entry because golang is the only versioned base image
+# (distroless tags carry no version).
+#
+# Merging a change to go.mod deploys the probe to dev and prd.
+version: 2
+updates:
+  # Direct dependencies only. Vulnerable indirect ones fail govulncheck.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+      time: "06:00"
+    cooldown:
+      default-days: 3
+      semver-major-days: 14
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      go-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+      time: "06:00"
+    # Actions have no per-semver cooldown.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: ci
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      # Actions are pinned to a major tag, so nearly every update is a major.
+      actions-major:
+        patterns: ["*"]
+        update-types: [major]

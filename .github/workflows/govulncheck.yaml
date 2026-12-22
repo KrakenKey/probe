@@ -1,0 +1,28 @@
+# CI runs the same check on every pull request and push, but a vulnerability
+# in the Go standard library is published without anyone pushing here. A
+# failed run notifies whoever last changed the schedule.
+name: Govulncheck
+
+on:
+  schedule:
+    - cron: '33 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: Check for known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      # The toolchain in go.mod is the version releases are built with.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
