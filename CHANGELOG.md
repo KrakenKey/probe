@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Built with Go 1.27.5, which fixes GO-2026-7038 in `encoding/json`. Go 1.26 has no fix for it. The key exchange groups the probe offers are unchanged
 - Hosted probes no longer connect to loopback, private, link-local, carrier-grade NAT, multicast, reserved, documentation or other non-public addresses, including cloud metadata addresses such as `169.254.169.254` and `fd00:ec2::254`. Endpoints come from customers and a hosted probe resolved and dialed whatever they named, so an endpoint could read port state, resolved addresses and certificate details from KrakenKey's internal network through scan results. The check runs in the dialer on the resolved address of every connection attempt, so DNS rebinding does not get around it, and IPv4-mapped, NAT64 and 6to4 forms of a refused IPv4 address are refused too. It covers scheduled scans and `POST /scan`
 - A refused scan reports `destination not allowed: address is not public` as its connection error, without the address the name resolved to. With the check on, DNS lookup errors no longer name the probe's DNS server (`lookup example.invalid: no such host` instead of `lookup example.invalid on 10.0.0.2:53: no such host`)
 - The SNI is checked before it goes into the TLS ClientHello in every mode: it must be a DNS hostname (ASCII letters, digits, hyphens, underscores and dots, at most 253 characters, labels of at most 63) or an IP address. Before, the SNI from the API, the local config or `POST /scan` was sent as given, control characters included. A local endpoint with an invalid `sni` now stops the probe from starting, `POST /scan` answers `400`, and an endpoint from the API with an invalid SNI (or an invalid host when it has no SNI) gets a scan result with a connection error
@@ -31,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Build
 
+- Built with Go 1.27.5 (was 1.26.12). The key exchange groups the probe offers are unchanged
 - Releases can be cut from the Actions tab: the new `Cut release` workflow checks the version, changelog and CI result, tags `main` and starts the release workflow on the tag. Pushing a tag still works
 
 ## [0.5.0] - 2026-12-11
