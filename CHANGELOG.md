@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
 ### Security
 
 - Hosted probes no longer connect to loopback, private, link-local, carrier-grade NAT, multicast, reserved, documentation or other non-public addresses, including cloud metadata addresses such as `169.254.169.254` and `fd00:ec2::254`. Endpoints come from customers and a hosted probe resolved and dialed whatever they named, so an endpoint could read port state, resolved addresses and certificate details from KrakenKey's internal network through scan results. The check runs in the dialer on the resolved address of every connection attempt, so DNS rebinding does not get around it, and IPv4-mapped, NAT64 and 6to4 forms of a refused IPv4 address are refused too. It covers scheduled scans and `POST /scan`
@@ -134,3 +136,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [0.3.0]: https://github.com/krakenkey/probe/releases/tag/v0.3.0
 [0.3.1]: https://github.com/krakenkey/probe/releases/tag/v0.3.1
 [0.4.0]: https://github.com/krakenkey/probe/releases/tag/v0.4.0
+[0.5.0]: https://github.com/krakenkey/probe/releases/tag/v0.5.0
+[0.6.0]: https://github.com/krakenkey/probe/releases/tag/v0.6.0
