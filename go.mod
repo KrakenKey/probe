@@ -2,7 +2,7 @@ module github.com/krakenkey/probe
 
 go 1.26
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 // Go 1.26.12 moved P-384 ahead of X25519 in the default curve order and
 // added a P-384 key share to the default ClientHello. Keep the browser-like
