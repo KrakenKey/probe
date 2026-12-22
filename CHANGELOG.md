@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls to the KrakenKey API now honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. The API client was built with a custom `http.Transport` that had no `Proxy` set, so connected and hosted probes ignored the proxy settings since the reporter was added and could not register or report on networks where outbound HTTPS must go through a proxy. The client now starts from a clone of Go's default transport. TLS scans still connect directly to each endpoint, by design
 - README: "Outbound Proxy" section
 
+### Build
+
+- Releases can be cut from the Actions tab: the new `Cut release` workflow checks the version, changelog and CI result, tags `main` and starts the release workflow on the tag. Pushing a tag still works
+
 ## [0.5.0] - 2026-12-11
 
 ### Security

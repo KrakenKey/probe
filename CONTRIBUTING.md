@@ -60,6 +60,15 @@ internal/
 - Write tests for new functionality. Use `go test -race` to catch concurrency issues.
 - Follow standard Go conventions (`gofmt`, `go vet`).
 
+## Releasing
+
+1. Merge a pull request that moves the `Unreleased` entries in `CHANGELOG.md` to a `## [X.Y.Z]` section, and wait for `ci.yaml` to pass on `main`.
+2. Run **Actions > Cut release > Run workflow** on `main` with the version, for example `v1.2.3`.
+
+The workflow refuses to run if the tag already exists, the changelog has no section for the version, or `ci.yaml` has not passed on the commit. Otherwise it tags the commit and starts `.github/workflows/release.yaml` on the tag. If the tag exists but its release never started, run **Release** with that tag selected instead of a branch.
+
+Pushing a `v*` tag by hand still starts the release too. Do that for prereleases such as `v1.2.3-rc.1`, which **Cut release** does not accept.
+
 ## Reporting Issues
 
 - Use [GitHub Issues](https://github.com/krakenkey/probe/issues) to report bugs or request features.
