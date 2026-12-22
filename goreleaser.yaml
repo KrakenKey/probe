@@ -23,11 +23,7 @@ builds:
 
 archives:
   - id: probe
-    format_overrides:
-      - goos: linux
-        format: tar.gz
-      - goos: darwin
-        format: tar.gz
+    formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
 nfpms:
