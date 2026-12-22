@@ -53,7 +53,7 @@ func ScanEndpoint(ctx context.Context, ep EndpointResult, opts Options) *ScanRes
 		netDialer.Control = netguard.Control
 	}
 
-	// CurvePreferences is left unset on purpose: Go 1.26's default offers
+	// CurvePreferences is left unset on purpose: Go 1.27's default offers
 	// the hybrid post-quantum groups (X25519MLKEM768, SecP256r1MLKEM768,
 	// SecP384r1MLKEM1024) ahead of the classical ones, so the scan records
 	// what a current client would negotiate. Setting it would drop them
