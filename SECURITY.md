@@ -39,6 +39,10 @@ The probe connects to TLS endpoints and extracts **publicly available** certific
 - The image is based on `distroless/static-debian12` to minimize attack surface.
 - No shell or package manager is included in the production image.
 
+### Release Signatures
+
+- `checksums.txt` of each release after v0.6.0 is signed with Sigstore by the release workflow of this repository. See [Check the signature](README.md#check-the-signature).
+
 ### Network
 
 - Outbound connections are made to configured TLS endpoints and the KrakenKey API (`https://api.krakenkey.io` by default).

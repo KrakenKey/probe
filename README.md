@@ -56,6 +56,32 @@ Each release includes `.deb` and `.rpm` packages for Linux amd64 and arm64. They
 
 The probe ID is saved in `/var/lib/krakenkey-probe/state.json`. Removing the package stops and disables the service, and keeps the config, the state directory and the system user.
 
+### Check the signature
+
+Each release after v0.6.0 has a `checksums.txt` covering its archives and packages, and `checksums.txt.sigstore.json`, a [Sigstore](https://www.sigstore.dev/) signature for the checksums made by this repository's release workflow. There is no long-lived signing key: the signature is tied to the workflow and the tag it ran for. Verifying needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or later.
+
+```bash
+VERSION=X.Y.Z   # the release, without the leading v
+OS=linux        # linux or darwin
+ARCH=amd64      # amd64 or arm64
+ARCHIVE="krakenkey-probe_${VERSION}_${OS}_${ARCH}.tar.gz"
+BASE="https://github.com/KrakenKey/probe/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/${ARCHIVE}"
+curl -fsSLO "${BASE}/checksums.txt"
+curl -fsSLO "${BASE}/checksums.txt.sigstore.json"
+
+# 1. checksums.txt was signed by the release workflow for this tag
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/KrakenKey/probe/.github/workflows/release.yaml@refs/tags/v${VERSION}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# 2. the archive matches checksums.txt (on macOS use: shasum -a 256 -c)
+grep " ${ARCHIVE}\$" checksums.txt | sha256sum -c
+```
+
+For a package, set `ARCHIVE` to its file name, for example `krakenkey-probe_${VERSION}_linux_amd64.deb`.
+
 ## Operating Modes
 
 The probe supports three operating modes:
