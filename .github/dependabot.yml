@@ -44,7 +44,11 @@ updates:
       actions-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
-      # Actions are pinned to a major tag, so nearly every update is a major.
+      # GitHub's own actions are pinned to a major tag, so nearly every update
+      # of them is a major. The others are pinned to a commit in the workflows
+      # that hold secrets; Dependabot updates the commit and the version in
+      # the comment. It does not update the GoReleaser version set next to
+      # goreleaser-action.
       actions-major:
         patterns: ["*"]
         update-types: [major]
