@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reports are sent in requests of at most 90 kB. The probe sent every result of a cycle in one request, and the API refuses requests over 100 kB, so a cycle with more than about 145 endpoints lost all its results, and one endpoint whose certificate had thousands of names cost every other endpoint in the cycle its result
+- A request that fails no longer stops the others. If the API refuses a request because of its content or size (`400`, `413` or `422`), the probe splits it to deliver the results that are fine. It waits for the API's rate limit between requests (up to 2 minutes per report), and stops when the key is refused or the API can't be reached. The log says how many results were not delivered
+- Text from a scanned server is cleaned before it is logged, returned by `POST /scan` or reported: control characters and invalid UTF-8 are replaced by U+FFFD, subjects, issuers and errors are cut at 1,000 characters, and at most 500 SANs of up to 253 characters are kept per certificate, the limits the API stores. A result that is still too large for one request is reported with fewer SANs
+- A probe that could not register at startup tries again every minute until it works. Before, it registered only at startup, so its reports were refused until it was restarted. It also registers again when the API doesn't know it (`404`), for example after the probe was deleted
+
 ## [0.6.0] - 2026-12-22
 
 ### Security

@@ -356,8 +356,8 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o krakenkey-pr
                          POST /scan  (if scan_api.enabled)
 ```
 
-1. On startup, the probe loads its config and generates or reads its probe ID. In `connected`/`hosted` modes, it registers with the KrakenKey API.
-2. It immediately runs the first scan cycle: connects to each endpoint via TLS and extracts certificate metadata. In `connected`/`hosted` modes, results are sent to the API. In `standalone` mode, results are logged to the console.
+1. On startup, the probe loads its config and generates or reads its probe ID. In `connected`/`hosted` modes, it registers with the KrakenKey API. If that fails, it tries again every minute, and it registers again if the API no longer knows it.
+2. It immediately runs the first scan cycle: connects to each endpoint via TLS and extracts certificate metadata. In `connected`/`hosted` modes, results are sent to the API, in several requests if they are more than 90 kB. In `standalone` mode, results are logged to the console.
 3. After the first scan, the `/readyz` endpoint returns `200 OK`.
 4. Subsequent scans run on the configured interval in `standalone` mode, and per endpoint in `connected`/`hosted` modes (see [Scan Intervals](#scan-intervals)).
 5. On `SIGINT` or `SIGTERM`, the probe finishes the current scan cycle and shuts down gracefully.
@@ -374,7 +374,7 @@ For each endpoint, the probe extracts:
 - OCSP stapling status (whether a stapled response was present; see below)
 
 **Certificate metadata:**
-- Subject and SANs
+- Subject and SANs (at most 500 SANs; control characters are replaced by U+FFFD)
 - Issuer (the leaf certificate's issuer DN)
 - Serial number
 - Validity period and days until expiry

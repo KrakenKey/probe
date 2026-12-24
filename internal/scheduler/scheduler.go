@@ -153,13 +153,27 @@ func (s *Scheduler) runRemote(ctx context.Context) {
 		case <-scanTicker.C:
 			s.runDue(ctx, time.Now())
 		case <-configTicker.C:
-			now := time.Now()
-			if added := s.refreshConfig(ctx, now); added > 0 {
-				s.logger.Info("endpoint config changed", "new", added)
-			}
-			s.runDue(ctx, now)
+			s.pollConfig(ctx, time.Now())
 		}
 	}
+}
+
+// pollConfig refreshes the endpoint list and scans what became due. It
+// registers the probe first if that has not worked yet, so a probe that
+// started while the API was unreachable catches up.
+func (s *Scheduler) pollConfig(ctx context.Context, now time.Time) {
+	if err := s.reporter.EnsureRegistered(ctx); err != nil {
+		s.logger.Warn("failed to register with API (will retry on next config poll)", "error", err)
+		if reporter.IsAuthError(err) {
+			// The config fetch would be refused as well, and failed
+			// attempts count toward the API's lockout.
+			return
+		}
+	}
+	if added := s.refreshConfig(ctx, now); added > 0 {
+		s.logger.Info("endpoint config changed", "new", added)
+	}
+	s.runDue(ctx, now)
 }
 
 func (s *Scheduler) usesRemoteConfig() bool {
@@ -493,7 +507,7 @@ func (s *Scheduler) scanAndReport(ctx context.Context, now time.Time, endpoints 
 		}
 
 		if err := s.reporter.Report(ctx, report); err != nil {
-			s.logger.Error("failed to send report", "error", err)
+			s.logger.Error("failed to send report", "endpoints", len(results), "error", err)
 		} else {
 			s.logger.Info("report sent", "endpoints", len(results))
 		}

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -16,6 +18,13 @@ type Reporter struct {
 	apiKey     string
 	httpClient *http.Client
 	userAgent  string
+	retryDelay time.Duration
+	logger     *slog.Logger
+
+	// probe is what the last Register call sent, and registered whether
+	// the API accepted it. A Reporter is used by one goroutine at a time.
+	probe      *ProbeInfo
+	registered bool
 }
 
 func New(apiURL, apiKey, version, goos, goarch string) *Reporter {
@@ -26,7 +35,9 @@ func New(apiURL, apiKey, version, goos, goarch string) *Reporter {
 			Timeout:   30 * time.Second,
 			Transport: newTransport(),
 		},
-		userAgent: fmt.Sprintf("krakenkey-probe/%s (%s/%s)", version, goos, goarch),
+		userAgent:  fmt.Sprintf("krakenkey-probe/%s (%s/%s)", version, goos, goarch),
+		retryDelay: 5 * time.Second,
+		logger:     slog.New(slog.DiscardHandler),
 	}
 }
 
@@ -46,16 +57,71 @@ func newTransport() *http.Transport {
 	return t
 }
 
+// SetLogger sets where the reporter logs what it does on its own, such as
+// registering again.
+func (r *Reporter) SetLogger(logger *slog.Logger) { r.logger = logger }
+
+// Register registers the probe with the API. The reporter remembers probe,
+// so that EnsureRegistered can try again, and registers it again when the
+// API says that it doesn't know the probe.
 func (r *Reporter) Register(ctx context.Context, probe ProbeInfo) error {
-	return r.post(ctx, "/probes/register", probe)
+	r.probe = &probe
+	r.registered = false
+	if err := r.post(ctx, "/probes/register", probe); err != nil {
+		return err
+	}
+	r.registered = true
+	return nil
 }
 
-func (r *Reporter) Report(ctx context.Context, report ScanReport) error {
-	return r.post(ctx, "/probes/report", report)
+// EnsureRegistered registers the probe if an earlier Register call failed.
+func (r *Reporter) EnsureRegistered(ctx context.Context) error {
+	if r == nil || r.probe == nil || r.registered {
+		return nil
+	}
+	if err := r.Register(ctx, *r.probe); err != nil {
+		return err
+	}
+	r.logger.Info("registered with API")
+	return nil
 }
 
-// FetchHostedConfig retrieves endpoint configuration for a hosted probe.
+// registerIfUnknown registers the probe again when err is the API's answer
+// for a probe it doesn't know (404), for example because the probe was
+// deleted there. It reports whether the request is worth repeating.
+func (r *Reporter) registerIfUnknown(ctx context.Context, err error) bool {
+	if statusCode(err) != http.StatusNotFound || r.probe == nil {
+		return false
+	}
+	r.logger.Warn("the API does not know this probe, registering again")
+	r.registered = false
+	if err := r.EnsureRegistered(ctx); err != nil {
+		r.logger.Warn("failed to register with API", "error", err)
+		return false
+	}
+	return true
+}
+
+// statusCode returns the HTTP status of an APIError in err's chain, or 0.
+func statusCode(err error) int {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode
+	}
+	return 0
+}
+
+// FetchHostedConfig retrieves the endpoint configuration for a connected or
+// hosted probe. If the API doesn't know the probe, it is registered again.
 func (r *Reporter) FetchHostedConfig(ctx context.Context, probeID string) (*HostedConfig, error) {
+	cfg, err := r.fetchConfig(ctx, probeID)
+	if err != nil && r.registerIfUnknown(ctx, err) {
+		return r.fetchConfig(ctx, probeID)
+	}
+	return cfg, err
+}
+
+func (r *Reporter) fetchConfig(ctx context.Context, probeID string) (*HostedConfig, error) {
 	url := r.apiURL + "/probes/" + probeID + "/config"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -90,7 +156,9 @@ func (r *Reporter) post(ctx context.Context, path string, payload any) error {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
-			time.Sleep(5 * time.Second)
+			if err := wait(ctx, r.retryDelay); err != nil {
+				return lastErr
+			}
 		}
 
 		lastErr = r.doPost(ctx, path, body)
@@ -108,6 +176,18 @@ func (r *Reporter) post(ctx context.Context, path string, payload any) error {
 		// Network errors: retry once
 	}
 	return lastErr
+}
+
+// wait sleeps for d, or until ctx is done.
+func wait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (r *Reporter) doPost(ctx context.Context, path string, body []byte) error {
