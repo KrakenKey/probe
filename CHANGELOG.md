@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Releases are signed. `checksums.txt.sigstore.json` is a Sigstore signature for `checksums.txt`, made by the release workflow without a stored key. The README shows how to check it with cosign
+
 ### Fixed
 
 - Reports are sent in requests of at most 90 kB. The probe sent every result of a cycle in one request, and the API refuses requests over 100 kB, so a cycle with more than about 145 endpoints lost all its results, and one endpoint whose certificate had thousands of names cost every other endpoint in the cycle its result
