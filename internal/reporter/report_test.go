@@ -63,6 +63,9 @@ func newReportAPI(t *testing.T) *reportAPI {
 }
 
 func scanResults(n, sans int) []scanner.ScanResult {
+	// A fixed time: reports are ordered by size, and the current time doesn't
+	// always take the same number of digits.
+	at := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	out := make([]scanner.ScanResult, n)
 	for i := range out {
 		names := make([]string, sans)
@@ -72,7 +75,7 @@ func scanResults(n, sans int) []scanner.ScanResult {
 		out[i] = scanner.ScanResult{
 			Endpoint:    scanner.EndpointResult{Host: fmt.Sprintf("host%d", i), Port: 443, SNI: "x"},
 			Connection:  scanner.ConnectionResult{Success: true, TLSVersion: "TLS 1.3"},
-			Certificate: &scanner.CertificateResult{SANs: names, NotBefore: time.Now(), NotAfter: time.Now()},
+			Certificate: &scanner.CertificateResult{SANs: names, NotBefore: at, NotAfter: at},
 		}
 	}
 	return out

@@ -123,6 +123,21 @@ docker_manifests:
 checksum:
   name_template: "checksums.txt"
 
+# Keyless signing with Sigstore: the release workflow's GitHub OIDC identity
+# signs checksums.txt, which covers every archive and package. No signing key
+# to store or rotate. Verification steps are in the README.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --bundle=${signature}
+      - ${artifact}
+      - --yes
+    output: true
+
 changelog:
   sort: asc
   filters:
