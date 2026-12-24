@@ -70,6 +70,8 @@ func main() {
 	if cfg.Probe.Mode != "standalone" {
 		rep = reporter.New(cfg.API.URL, cfg.API.Key, version, runtime.GOOS, runtime.GOARCH)
 
+		rep.SetLogger(logger)
+
 		regInfo := reporter.ProbeInfo{
 			ProbeID: probeID,
 			Name:    cfg.Probe.Name,
@@ -80,7 +82,7 @@ func main() {
 			Arch:    runtime.GOARCH,
 		}
 		if err := rep.Register(ctx, regInfo); err != nil {
-			logger.Warn("failed to register with API (will retry on next cycle)", "error", err)
+			logger.Warn("failed to register with API (will retry on next config poll)", "error", err)
 		} else {
 			logger.Info("registered with API")
 		}

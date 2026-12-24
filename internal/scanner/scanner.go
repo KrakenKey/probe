@@ -131,6 +131,7 @@ func withoutResolver(err error) error {
 
 // failed records a connection failure on result and returns it.
 func failed(result *ScanResult, msg string) *ScanResult {
+	msg = cleanText(msg, maxTextLength)
 	result.Connection = ConnectionResult{
 		Success: false,
 		Error:   &msg,
@@ -172,9 +173,9 @@ func extractCertInfo(leaf *x509.Certificate, state tls.ConnectionState) *Certifi
 	trusted := verifyTrust(leaf, state.PeerCertificates)
 
 	return &CertificateResult{
-		Subject:            leaf.Subject.String(),
-		SANs:               leaf.DNSNames,
-		Issuer:             leaf.Issuer.String(),
+		Subject:            cleanText(leaf.Subject.String(), maxTextLength),
+		SANs:               cleanSANs(leaf.DNSNames),
+		Issuer:             cleanText(leaf.Issuer.String(), maxTextLength),
 		SerialNumber:       formatSerial(leaf.SerialNumber.Bytes()),
 		NotBefore:          leaf.NotBefore,
 		NotAfter:           leaf.NotAfter,
